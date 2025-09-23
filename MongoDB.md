@@ -1,26 +1,4 @@
-// todo 待做
-
-D:\fsc\aaa-study\并发高性能.md
-
-// 1.根据服务器内存和cpu的上限来设置队列
-
-// 2.数据存储服务器异步处理，处理完成后rpc调用处理服务器接口修改队列状态。
-
-// 3.设置mongoDB的配置，比如连接数
-
-
-
-
-
-// 1.接收数据处理服务器关机，如何接受并发送完请求在关机
-
-// 2.负载均衡如何引流到正常的服务器。
-
-
-
-
-
-# ubuntu安装
+# ubuntu安装mongoDB
 
 
 
@@ -100,8 +78,6 @@ MongoDB for VS Code 使用
 
 
 
-
-
 # 连接
 
 ## 1.允许远程访问
@@ -137,6 +113,56 @@ mongosh.exe mongodb:ip:27017
 ```
 
 **修改配置文件后，其他主机都可以访问mangoDB数据库，且不需要认证（不安全），有风险。**
+
+修改后的配置文件
+
+```shell
+# mongod.conf
+
+# for documentation of all options, see:
+#   http://docs.mongodb.org/manual/reference/configuration-options/
+
+# Where and how to store data.
+storage:
+  dbPath: /var/lib/mongodb
+#  engine:
+#  wiredTiger:
+
+# where to write logging data.
+systemLog:
+  destination: file
+  logAppend: true
+  path: /var/log/mongodb/mongod.log
+
+# network interfaces
+net:
+  port: 27017
+  bindIp: 0.0.0.0
+
+
+# how the process runs
+processManagement:
+  timeZoneInfo: /usr/share/zoneinfo
+
+security:
+  authorization: enabled
+
+
+#operationProfiling:
+
+#replication:
+
+#sharding:
+
+## Enterprise-Only Options:
+
+#auditLog:
+
+```
+
+
+
+
 
 
 
@@ -190,7 +216,7 @@ tail -n 50 /var/log/mongodb/mongod.log
    在服务器上使用`mongosh`登录，默认是不需要密码的。
    
    ```shell
-   mongosh 
+   mongosh
    ```
    
    使用admin数据库，作为认证用的库
@@ -253,14 +279,18 @@ db.createUser({
   pwd: "syd123456",
   roles: [ { role: "readWrite", db: "syd_app" } ]
 })
-
-
 ```
 
 退出后执行
 
 ```
 sudo mongod --config /etc/mongod.conf
+```
+
+或者重启
+
+```
+systemctl restart mongod.service
 ```
 
 
@@ -272,6 +302,39 @@ mongosh -u admin -p --authenticationDatabase admin
 # 查看所有用户
 use admin
 db.getUsers()
+```
+
+
+
+5.创建用户js总脚本 initUser.js
+
+```javascript
+db = db.getSiblingDB("admin");
+
+if (!db.getUser("admin")) {
+  db.createUser({
+    user: "admin",
+    pwd: "syd123456",
+    roles: [{ role: "root", db: "admin" }]
+  });
+}
+
+if (!db.getUser("syd")) {
+  db.createUser({
+    user: "syd",
+    pwd: "syd123456",
+    roles: [{ role: "readWrite", db: "syd_app" }]
+  });
+}
+
+print("✅ 用户 admin 和 syd 已存在或已创建完成");
+
+```
+
+执行
+
+```
+mongosh initUsers.js
 ```
 
 
@@ -292,9 +355,9 @@ net:
 
 
 
-# mongoDB数据库操作
+# MongoDB for VS Code操作
 
-
+**密码需要手动输入**
 
 这里使用**vsCode（插件MongoDB for VS Code）**进行操作
 
@@ -310,7 +373,6 @@ net:
 
 - 文档：MongoDB 中的记录是一个文档，它是由字段和值对组成的数据结构。MongoDB 文档类似于 JSON 对象。字段值可以包含其他文档、数组和文档数组。
 
-  
 
 
 
@@ -341,15 +403,34 @@ db.device_data.insertOne({
 
 // 创建复合索引 
 // 根据前缀索引规则 
-// device_id可用，device_id和create_timestamp可用，
-// create_timestamp 不可用，若有高频的全局时间范围查询（如不指定 device_id 查全表数据），此时需额外创建
+// 支持 device_id 单独查询
+// 支持 device_id + create_timestamp 联合查询
+// 不支持 只用 create_timestamp 查询（会退化成全表扫描），若有高频的全局时间范围查询（如不指定 device_id 查全表数据），此时需额外创建
 db.device_data.createIndex({ 
   device_id: 1,          // 升序（等值查询字段放前面）
   create_timestamp: -1   // 降序（时间范围+倒序排序）
 })
-   
+
+// 全局清理历史数据
+// 由于删除大量的04数据，峰值最多每小时600万，根据时间删除，所以创建时间索引
+db.device_data.createIndex({ 
+  create_timestamp: -1   // 降序（时间范围+倒序排序）
+})
+
 // 删除所有文档
 db.device_data.deleteMany({})
+```
+
+
+
+删除索引其他方案：TTL删除
+
+```javascript
+// TTL索引需要单独创建
+db.device_data.createIndex(
+  { "create_timestamp": 1 }, 
+  { expireAfterSeconds: 86400 }  // 24小时后自动删除
+)
 ```
 
 
@@ -443,6 +524,272 @@ db.device_data.aggregate([
 
 
 
+# java使用连接mongoDB
+
+```yaml
+spring:
+  data:
+    mongodb:
+#      uri: mongodb://admin:syd123456@ip:27017/syd_app?authSource=admin
+      host: ip
+      database: syd_app
+      authentication-database: admin
+      username: syd
+      password: syd123456
+```
+
+
+
+# mongosh+bash初始化脚本（*）
+
+## 1. 初始化数据库
+
+initMongoDB.js
+
+写入以下内容
+
+```javascript
+// 切换到 syd_app 数据库
+db = db.getSiblingDB("syd_app");
+const num =2000;
+const TABLE_PREFIX = "device_data";
+// ----------------------------
+// 1. 创建 2000 张集合 device_data1 ~ device_data2000
+// ----------------------------
+for (let i = 1; i <= num; i++) {
+  const tableName = TABLE_PREFIX + i;
+
+  // 如果集合不存在才创建
+  let exists = db.getCollectionInfos({ name: tableName }).length > 0;
+  if (!exists) {
+    db.createCollection(tableName);
+  }
+
+  // 添加复合索引: device_id ASC + create_timestamp DESC
+  db[tableName].createIndex(
+    { device_id: 1, create_timestamp: -1 },
+    { name: "device_id_1_create_timestamp_-1" }
+  );
+
+  // 添加 create_timestamp 单列索引
+  db[tableName].createIndex(
+    { create_timestamp: -1 },
+    { name: "create_timestamp_-1" }
+  );
+}
+
+// ----------------------------
+// 2. 初始化 device_num_per_table 集合
+// ----------------------------
+const deviceNumPerTable = "device_num_per_table";
+
+// 如果集合不存在则创建
+let exists = db.getCollectionInfos({ name: deviceNumPerTable }).length > 0;
+if (!exists) {
+  db.createCollection(deviceNumPerTable);
+}
+
+// 删除旧索引（避免冲突）
+db[deviceNumPerTable].dropIndexes();
+
+// 添加唯一索引：table_name
+db[deviceNumPerTable].createIndex(
+  { table_name: 1 },
+  { unique: true, name: "table_name_unique" }
+);
+
+// 插入 1000 条初始化数据 { table_name: "tableX", num: 0 }
+let bulkOps = [];
+for (let i = 1; i <= num; i++) {
+  bulkOps.push({
+    insertOne: {
+      document: { table_name: TABLE_PREFIX + i, num: 0 }
+    }
+  });
+}
+
+// 批量插入，避免一条条慢
+if (bulkOps.length > 0) {
+  db[deviceNumPerTable].bulkWrite(bulkOps);
+}
+
+// ----------------------------
+// 3. 初始化 device_table_map 集合
+// ----------------------------
+// 集合名
+const collectionName = "device_table_map";
+
+// 如果集合不存在则创建
+let existsMap = db.getCollectionInfos({ name: collectionName }).length > 0;
+if (!existsMap) {
+  db.createCollection(collectionName);
+}
+
+// 在 device_id 上创建唯一索引
+db[collectionName].createIndex(
+  { device_id: 1 },
+    
+    
+  { unique: true, name: "device_id_unique" }
+);
+
+// ----------------------------
+// 4. 初始化 device_table_map 集合
+// ----------------------------
+// 集合名
+const deviceOldestDataTimeName = "device_oldest_data_time";
+
+// 如果集合不存在则创建
+let existsMapOldest = db.getCollectionInfos({ name:  deviceOldestDataTimeName}).length > 0;
+if (!existsMapOldest) {
+  db.createCollection(deviceOldestDataTimeName);
+}
+
+// 在 device_id 上创建唯一索引
+db[deviceOldestDataTimeName].createIndex(
+  { table_name: 1 },
+  { unique: true, name: "table_name_unique" }
+);
+
+print("✅ 初始化完成：创建 " + num + "  张表。创建device_table_map。初始化 device_num_per_table。创建device_oldest_data_time。");
+
+```
+
+执行
+
+```
+mongosh "mongodb://syd:syd123456@localhost:27017/syd_app?authSource=admin" initMongoDB.js
+```
+
+## 2. 删除数据库
+
+删除脚本：deleteMongoDB.js
+
+```javascript
+// 切换到 syd_app 数据库
+db = db.getSiblingDB("syd_app");
+const num = 2000; // 这里要和初始化脚本的数量保持一致
+const TABLE_PREFIX = "device_data";
+// ----------------------------
+// 1. 删除 table0 ~ tableN
+// ----------------------------
+for (let i = 1; i <= num; i++) {
+  const tableName = TABLE_PREFIX + i;
+  if (db.getCollectionInfos({ name: tableName }).length > 0) {
+    db[tableName].drop();
+    print("❌ 已删除集合: " + tableName);
+  }
+}
+
+// ----------------------------
+// 2. 删除 device_num_per_table
+// ----------------------------
+const deviceNumPerTable = "device_num_per_table";
+if (db.getCollectionInfos({ name: deviceNumPerTable }).length > 0) {
+  db[deviceNumPerTable].drop();
+  print("❌ 已删除集合: " + deviceNumPerTable);
+}
+
+// ----------------------------
+// 3. 删除 device_table_map
+// ----------------------------
+const collectionName = "device_table_map";
+if (db.getCollectionInfos({ name: collectionName }).length > 0) {
+  db[collectionName].drop();
+  print("❌ 已删除集合: " + collectionName);
+}
+
+// ----------------------------
+// 4. 删除 device_oldest_data_time
+// ----------------------------
+const deviceOldestDataTimeName = "device_oldest_data_time";
+if (db.getCollectionInfos({ name: deviceOldestDataTimeName }).length > 0) {
+  db[deviceOldestDataTimeName].drop();
+  print("❌ 已删除集合: " + deviceOldestDataTimeName);
+}
+
+print("✅ 删除完成：清理 " + num + " 张表、device_num_per_table 、 device_table_map和device_oldest_data_time。");
+```
+
+执行
+
+```
+mongosh "mongodb://syd:syd123456@localhost:27017/syd_app?authSource=admin" deleteMongoDB.js
+```
+
+## 3.bash脚本 
+
+start.sh
+
+```bash
+
+#!/bin/bash
+
+# 数据库连接信息
+MONGO_URI="mongodb://syd:syd123456@localhost:27017/syd_app?authSource=admin"
+
+# 脚本路径（和当前 bash 脚本同目录的话可以直接写相对路径）
+DELETE_SCRIPT="deleteMongoDB.js"
+INIT_SCRIPT="initMongoDB.js"
+
+# 1. 删除集合
+echo "🚮 开始执行删除脚本: $DELETE_SCRIPT"
+mongosh "$MONGO_URI" "$DELETE_SCRIPT"
+if [ $? -ne 0 ]; then
+  echo "❌ 删除脚本执行失败，退出。"
+  exit 1
+fi
+
+# 2. 初始化集合
+echo "⚙️  开始执行初始化脚本: $INIT_SCRIPT"
+mongosh "$MONGO_URI" "$INIT_SCRIPT"
+if [ $? -ne 0 ]; then
+  echo "❌ 初始化脚本执行失败，退出。"
+  exit 1
+fi
+
+echo "✅ MongoDB 删除 + 初始化完成！"
+```
+
+## 4. 初始化登录用户
+
+```shell
+db = db.getSiblingDB("admin");
+
+if (!db.getUser("admin")) {
+  db.createUser({
+    user: "admin",
+    pwd: "syd123456",
+    roles: [{ role: "root", db: "admin" }]
+  });
+}
+
+if (!db.getUser("syd")) {
+  db.createUser({
+    user: "syd",
+    pwd: "syd123456",
+    roles: [{ role: "readWrite", db: "syd_app" }]
+  });
+}
+
+print("✅ 用户 admin 和 syd 已存在或已创建完成");
+
+
+```
+
+
+
+```
+use admin
+db.createUser({
+  user: "syd_app_user",
+  pwd: "syd123456",
+  roles: [{role: "readWrite", db: "syd_app"}]
+})
+```
+
+
+
 
 
 # 磁盘空间以及内存
@@ -485,6 +832,9 @@ db.device_data.stats()
 
 - 默认情况下，WiredTiger 对所有集合使用 **Snappy 区块压缩**
 - 对所有索引使用**前缀压缩**
+- WiredTiger **不会主动把已经分配的空间还给操作系统**。
+  - 删除数据后，只是把这部分空间标记为 **可复用**。
+  - 新写入的数据会复用这部分“空洞”，所以从 MongoDB 内部角度看，空间是被回收的。
 
 
 
@@ -498,22 +848,6 @@ db.device_data.stats()
 - 256 MB.
 
 例如，在总 RAM 为 4GB 的系统上，WiredTiger 缓存使用 1.5GB RAM (`0.5 * (4 GB - 1 GB) = 1.5 GB`)。相反，在总 RAM 为 1.25GB 的系统上，WiredTiger 为 WiredTiger 缓存分配了 256 MB，因为这大于总 RAM 的一半减去 1 GB (`0.5 * (1.25 GB - 1 GB) = 128 MB < 256 MB`)。
-
-
-
-# java使用连接mongoDB
-
-```yaml
-spring:
-  data:
-    mongodb:
-#      uri: mongodb://admin:syd123456@ip:27017/syd_app?authSource=admin
-      host: ip
-      database: syd_app
-      authentication-database: admin
-      username: syd
-      password: syd123456
-```
 
 
 
@@ -546,6 +880,10 @@ sudo tail -n 50 /var/log/mongodb/mongod.log
 修改权限
 
 ```shelll
+ps -ef | grep mongod
+#确认没有僵尸进程占用 27017
+sudo kill -9 <PID>
+
 sudo chmod 1777 /tmp/mongodb-27017.sock
 ```
 
@@ -577,11 +915,122 @@ sudo systemctl start mongod
 
 
 
+# mongodb存储磁盘满
+
+## 1. 清理日志
+
+```shell
+cd /var/log/mongodb
+ls -lh
+> mongod.log   # 清空日志文件
+```
 
 
 
+## 2. 删除临时大文件
+
+WiredTiger 会写很多数据文件（.wt），不能随便删，但 journal 可以先移走：
+
+```shell
+cd /var/lib/mongodb
+rm -f journal/*
+```
 
 
 
+## 3. 使用logrotate管理日志文件
+
+logrotate是一个linux系统日志的管理工具。可以对单个日志文件或者某个目录下的文件按时间/大小进行切割，压缩操作；指定日志保存数量；还可以在切割之后运行自定义命令。
 
 
+
+### 1. 配置定期日志滚动（优先）
+
+修改配置文件
+
+```shell
+systemLog:
+  destination: file
+  path: /var/log/mongodb/mongod.log
+  logAppend: true   # 启用追加模式
+  logRotate: rename # 或 reopen（与 logAppend=true 配合使用）:cite[4]
+  verbosity: 0   # 只记录错误和警告
+```
+
+logAppend:当为 true 时，mongos 或 mongod 会在 mongos 或 mongod 实例重新启动时将新条目附加到现有日志文件的末尾。 
+
+logRotate:日志回转，防止一个日志文件特别大。默认值rename，重命名日志文件。可选值reopen，使用Linux日志rotate特性，关闭并重新打开次日志文件，可以避免日志丢失，但是logAppend必须为true。
+
+```shell
+/var/log/mongodb/mongod.log {
+    daily        # 每天轮转一次
+    rotate 7     # 保留最近7个归档日志
+    compress     # 压缩归档的日志以节省空间
+    delaycompress # 延迟压缩，下次轮转时再压缩上一次的归档
+    missingok    # 如果日志文件不存在，不报错
+    notifempty   # 如果日志文件为空，则不进行轮转
+    create 0640 mongodb mongodb # 轮转后创建新日志文件并设置权限
+    sharedscripts
+    postrotate
+        # 发送信号通知 MongoDB 重新打开日志文件
+        /bin/kill -SIGUSR1 $(cat /var/run/mongodb/mongod.pid 2>/dev/null) 2>/dev/null || true
+    endscript
+}
+```
+
+
+
+慢查询日志记录方法（可选），日志记录可能不全
+
+- 配置文件添加，永久生效。
+
+```shell
+operationProfiling:
+  mode: slowOp  # 启用慢查询分析，可选值 off/slowOp/all
+  slowOpThresholdMs: 1000  # 将慢查询阈值设置为 1000 毫秒
+  slowOpSampleRate: 1.0    # 采样率，1.0 表示记录所有慢查询，可设置为 0.5 等
+```
+
+重启
+
+```shell
+sudo systemctl restart mongod
+```
+
+
+
+- 临时添加
+
+
+
+### 2. mongosh触发滚动日志
+
+```javascript
+# mongosh 未认证版
+mongosh -u admin -p --authenticationDatabase admin
+use admin
+db.runCommand({ logRotate: 1 })
+```
+
+如图所示
+
+![image-20250815110021885](images/Snipaste_2025-09-16_09-18-06.png)
+
+### 3. Linux 信号触发日志滚动
+
+```shell
+ps -ef | grep mongod
+kill -SIGUSR1 <mongod_process_id>
+```
+
+
+
+# 连接池配置
+
+官方网站信息
+
+https://www.mongodb.com/zh-cn/docs/manual/administration/connection-pool-overview/
+
+调整连接池配置
+
+https://www.mongodb.com/zh-cn/docs/manual/tutorial/connection-pool-performance-tuning/

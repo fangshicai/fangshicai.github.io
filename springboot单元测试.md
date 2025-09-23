@@ -11,6 +11,14 @@ IDEA快速创建测试类快捷键ctrl+shift+t
 
 
 
+添加断言
+
+```
+Assertions.assertThat(userMapper.add(user)).isEqualTo(1);
+```
+
+
+
 # controller层接口测试
 
 使用`MockMvc`模拟http请求，
